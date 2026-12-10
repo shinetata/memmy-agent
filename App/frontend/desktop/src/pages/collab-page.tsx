@@ -1218,6 +1218,13 @@ const CollabBoard = memo(function CollabBoard(props: {
     setCollapsedGroups(new Set());
   }, [sharedId]);
 
+  // A project created before project memory existed has no memory space. Opening its board asks the cloud to build
+  // one in the background; nothing on the board waits for it, and a failure stays silent until the next entry.
+  useEffect(() => {
+    if (!collab || !sharedId) return;
+    void collab.ensureMemorySpace?.(sharedId).catch(() => null);
+  }, [collab, sharedId]);
+
   /**
    * Read pending join requests once even while the dialog is closed, so a badge appears on the invite entry as soon as someone applies from outside this machine, without
    * opening the dialog first. While the dialog is open it polls itself and this call gives way.
