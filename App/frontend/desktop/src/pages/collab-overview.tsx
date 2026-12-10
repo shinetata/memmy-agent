@@ -5,7 +5,7 @@ import { createProjectMemoryReader, MEMORY_TOPIC_PAGE_SIZE, type MemoryEntry, ty
 import { Button } from "../components/button.js";
 import { useTranslation } from "../i18n/use-translation.js";
 import { memberColor } from "./collab-member-color.js";
-import { activityDay, activityDays, loadOverview, newestFirst, overviewActivity, type ActivityKind } from "./collab-overview-data.js";
+import { activityDay, activityDays, loadOverview, newestFirst, overviewActivity, readOverviewCache, type ActivityKind } from "./collab-overview-data.js";
 import styles from "./collab-overview.module.css";
 import boardStyles from "./collab-page.module.css";
 
@@ -79,7 +79,10 @@ export function CollabOverview({ config, project, members, onSource }: {
   const reader = useMemo(() => createProjectMemoryReader(config, project.id), [config, project.id]);
   const [now] = useState(() => new Date());
   const { createdDay, windowDays, days: defaultDays } = useMemo(() => activityDays(now, project.createdAt), [now, project.createdAt]);
-  const read = useMemo(() => (signal: AbortSignal) => loadOverview(reader, windowDays[0]!, signal), [reader, windowDays]);
+  const read = useMemo(() => (signal: AbortSignal) => {
+    const cached = readOverviewCache(project.id);
+    return cached ? Promise.resolve(cached) : loadOverview(reader, project.id, windowDays[0]!, signal);
+  }, [reader, project.id, windowDays]);
   const result = useRead(read);
   const activity = useMemo(() => overviewActivity(result.data?.topics ?? [], windowDays), [result.data, windowDays]);
   // Imported activity can predate the project; keep its original day without expanding an otherwise short calendar.

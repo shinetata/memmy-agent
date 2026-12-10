@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createProjectMemoryReader, type MemoryTopic } from "../../api/project-memory-reader.js";
 import { I18nProvider } from "../../i18n/i18n-provider.js";
 import { CollabOverview } from "../collab-overview.js";
-import { activityDay, activityDays, loadOverview, overviewActivity } from "../collab-overview-data.js";
+import { activityDay, activityDays, clearOverviewCache, loadOverview, overviewActivity } from "../collab-overview-data.js";
 
 const config = { baseUrl: "http://localhost:19060", localToken: "test" };
 const project = { id: "project-a", createdAt: "2026-09-01T12:00:00Z" };
@@ -43,7 +43,7 @@ it("does not count previews, stops reading old topics, and marks a detail failur
   reader.list.mockResolvedValue({ total: 47, topics: [current, { ...current, id: "failing" },
     { ...current, id: "old", update_time: "2026-10-10T04:00:00Z" }] });
   reader.detail.mockImplementation((id) => id === current.id ? Promise.resolve(current) : Promise.reject(new Error("down")));
-  const result = await loadOverview(reader, "2026-11-12", new AbortController().signal);
+  const result = await loadOverview(reader, project.id, "2026-11-12", new AbortController().signal);
   expect(result).toEqual({ topics: [current], total: 47, partial: true, unbound: false });
   expect(reader.list).toHaveBeenCalledTimes(1);
   expect(reader.detail.mock.calls.map(([id]) => id)).toEqual([current.id, "failing"]);
@@ -59,6 +59,7 @@ describe("the project overview", () => {
   let host: HTMLDivElement;
   const onSource = vi.fn();
   beforeEach(() => {
+    clearOverviewCache();
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
