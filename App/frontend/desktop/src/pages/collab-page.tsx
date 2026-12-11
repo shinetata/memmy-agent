@@ -21,6 +21,7 @@ import {
   type LocalAgentSession,
   type LocalSessionGroup
 } from "../api/collab-client.js";
+import { syncLinkedProjectMemory } from "../api/project-memory-links.js";
 import {
   addCollabProject,
   consumeTaskPickerRequest,
@@ -2610,6 +2611,10 @@ const CollabBoard = memo(function CollabBoard(props: {
               showToast(t("collab.pick.done"));
             }
             void refreshSessions(shared.id);
+            if (clients) {
+              void syncLinkedProjectMemory(clients.runtimeConfig, shared.id)
+                .catch(() => showToast(t("collab.pick.memorySyncFailed")));
+            }
           }}
         />
       ) : null}

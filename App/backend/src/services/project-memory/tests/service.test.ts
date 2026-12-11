@@ -1,11 +1,15 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import Fastify from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerProjectMemoryRoutes } from "../../../adapters/inbound/local-api/routes/project-memory.js";
+import { readCollaborationWorkspaces } from "../collaboration-workspaces.js";
 import { ProjectMemoryService } from "../service.js";
 
-const schema = ["0031-project-memory.sql", "0032-project-memory-workspace-roots.sql", "0033-project-memory-references.sql"]
+const schema = ["0031-project-memory.sql", "0032-project-memory-workspace-roots.sql", "0033-project-memory-references.sql",
+  "0034-project-memory-linked-submissions.sql"]
   .map(name => readFileSync(new URL("../../../infrastructure/app-state-store/migrations/" + name, import.meta.url), "utf8"))
   .join("\n");
 const origin = { source: "codex", conversation_id: "s", cwd: "/work/repo/src" };
@@ -36,6 +40,53 @@ beforeEach(() => {
 afterEach(async () => { await app.close(); db.close(); });
 const post = (path: string, body: object) => app.inject({ method: "POST", url: "/api/project-memory/" + path, headers: { "x-memmy-local-token": "local" }, payload: body });
 const bind = (id: string, paths = ["/work/repo"], workspaces: string[] = []) => svc.scope.replace(account!, id, workspaces, paths);
+
+it("uses the joined project's registered workspace for new turns and drops it when the member leaves", async () => {
+  const root = mkdtempSync(join(tmpdir(), "memmy-collab-memory-"));
+  vi.stubEnv("MEMMY_AGENT_DATA_DIR", root);
+  try {
+    const projectsDir = join(root, "projects");
+    const workspace = join(root, "online-projects", "Joined");
+    mkdirSync(join(workspace, "src"), { recursive: true });
+    mkdirSync(join(root, "webui"));
+    writeFileSync(join(root, "webui", "projects.json"), JSON.stringify({
+      projects: [{ id: "local-project", state: "active", root_path: workspace }]
+    }));
+    function writeLink(projectId: string, accountId: string, localProjectId: string | null) {
+      const dir = join(projectsDir, projectId);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "links.json"), JSON.stringify({ projectId, accountId, localProjectId, workingDirectory: workspace }));
+    }
+    writeLink("other-account", "another-member", "local-project");
+    writeLink("joined", "member", null);
+    svc.scope.setCollaborationWorkspaces(() => readCollaborationWorkspaces(projectsDir, "member"));
+
+    const session = { ...origin, source: "memmy-agent", cwd: join(workspace, "src") };
+    const start = (turn_id: string) => post("search", { ...query, ...session, turn_id });
+    const finish = (turn_id: string) => post("add", { ...add, ...session, turn_id, submission_id: turn_id });
+    expect((await start("before-binding")).json().project_mem.topics).toEqual([]);
+
+    writeLink("joined", "member", "local-project");
+    expect(svc.scope.bindings(account!, "joined").workspace_ids).toEqual(["local-project"]);
+    expect(bind("joined", []).workspace_ids).toEqual(["local-project"]);
+    expect(svc.scope.workspaceProjects(account!, workspace)).toEqual(["joined"]);
+    expect((await finish("before-binding")).json().submissions).toEqual([]);
+
+    expect((await start("after-binding")).json().project_mem.topics).toEqual([expect.objectContaining({ id: "joined" })]);
+    expect((await finish("after-binding")).json().submissions).toEqual([
+      expect.objectContaining({ project_id: "joined", task_id: "task-joined" })
+    ]);
+    expect(gateway.mock.calls.filter(call => call[2] === "add")).toHaveLength(1);
+
+    await start("before-leaving");
+    writeLink("joined", "member", null);
+    expect((await finish("before-leaving")).json().submissions).toEqual([]);
+    expect(svc.scope.bindings(account!, "joined").workspace_ids).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it.each(["memmy-agent", "codex", "hermes", "claude-code"])("pins %s to its launch location and writes each still-bound project once", async source => {
   bind("A"); bind("B", ["/work/repo/src"]); bind("C", ["/work/repo-old"]);
@@ -102,6 +153,59 @@ it("recovers unknown acceptance without sending a duplicate and persists only ou
   expect((await post("add", add)).json().submissions.map(x => x.task_id)).toEqual(["task-A","task-B"]);
   expect(gateway.mock.calls.filter(c => c[2] === "add")).toHaveLength(2);
   expect(db.prepare("SELECT count(*) AS n FROM project_memory_submissions WHERE request IS NOT NULL").get()?.n).toBe(0);
+});
+
+it("sends compatible message IDs on every attempt while retaining the queued payload", async () => {
+  bind("A");
+  const turn = { ...add, source: "memmy-agent", messages: [
+    { role: "user", content: "Check the build" },
+    { role: "assistant", message_id: "a".repeat(64), content: "",
+      tool_calls: [{ id: "call-1", type: "function", function: { name: "read", arguments: "{}" } }] },
+    { role: "tool", message_id: "a".repeat(63) + "b", tool_call_id: "call-1", content: "Build passed" },
+    { role: "assistant", message_id: "existing-short-id", content: "The build passed." }
+  ] };
+  await post("search", { ...query, source: turn.source });
+  gateway.mockImplementationOnce(async () => { throw new Error("lost response"); });
+  expect((await post("add", turn)).statusCode).toBe(202);
+
+  const first = gateway.mock.lastCall![3];
+  expect(first.conversation_id).toBe("memmy-agent:s");
+  const ids = first.messages.map(message => message.id);
+  expect(ids.slice(0, 3)).toEqual(Array(3).fill(expect.stringMatching(/^[a-f0-9]{32}$/)));
+  expect(ids[3]).toBe("existing-short-id");
+  expect(new Set(ids).size).toBe(4);
+  expect(first.messages.map(({ role }) => role)).toEqual(["user", "assistant", "tool", "assistant"]);
+  expect(first.messages[1].tool_calls[0].id).toBe(first.messages[2].tool_call_id);
+  const queued = JSON.parse(String(db.prepare("SELECT request FROM project_memory_submissions").get()?.request));
+  expect(queued.body.messages[1].id).toBe(turn.messages[1]!.message_id);
+
+  gateway.mockImplementationOnce(async () => ({ status: "not_accepted" }));
+  db.exec("UPDATE project_memory_submissions SET retry_at=0 WHERE request IS NOT NULL");
+  await svc.retryPending();
+  expect(gateway.mock.lastCall![3]).toEqual(first);
+  expect((await post("add", turn)).json().submissions).toEqual([expect.objectContaining({ task_id: "task-A" })]);
+  expect(gateway.mock.calls.filter(call => call[2] === "add")).toHaveLength(2);
+});
+
+it("pauses queued associated turns when access is disabled and drops them after unlinking", async () => {
+  let access: "linked" | "paused" | "unlinked" = "linked";
+  svc.setLinkedSessionAccess(async () => access);
+  gateway.mockRejectedValue(new Error("offline"));
+  const turns = ["one", "two"].map(id => ({
+    id, messages: [{ role: "user" as const, content: id }, { role: "assistant" as const, content: "Done" }]
+  }));
+  await svc.addLinkedTurns("A", "bearer-alice", origin, turns, null);
+  const count = () => db.prepare("SELECT count(*) AS n FROM project_memory_submissions WHERE request IS NOT NULL").get()?.n;
+  expect(count()).toBe(2);
+  expect(gateway).toHaveBeenCalledOnce();
+
+  for (const nextAccess of ["paused", "unlinked"] as const) {
+    access = nextAccess;
+    db.exec("UPDATE project_memory_submissions SET retry_at=0 WHERE request IS NOT NULL");
+    await svc.retryPending();
+    expect(gateway).toHaveBeenCalledOnce();
+    expect(count()).toBe(nextAccess === "paused" ? 2 : 0);
+  }
 });
 
 it("reads project details from the gateway every time and propagates revocation", async () => {
@@ -225,4 +329,46 @@ it("reads a topic page and direct details forwarded by the authorized gateway", 
   await expect(svc.item(svc.account(), "A", topic.id)).rejects.toThrow();
   gateway.mockResolvedValueOnce({ ...topic, id: "other" });
   await expect(svc.item(svc.account(), "A", topic.id)).rejects.toThrow();
+});
+
+it("reads exact IDs from the bound workspace without creating a session or widening the existing turn scope", async () => {
+  bind("A");
+  bind("B", ["/other"]);
+  const input = { source: "codex", cwd: "/work/repo/src", memory_id: "opaque-id" };
+  const item = { project_id: "A", memory_id: input.memory_id, kind: "message", content: "Evidence" };
+  gateway.mockResolvedValueOnce(item);
+  const fromFolder = await post("read/workspace", input);
+  expect(fromFolder.statusCode).toBe(200);
+  expect(fromFolder.json()).toEqual(item);
+  expect(gateway.mock.lastCall?.[2]).toBe("items/opaque-id?project_id=A");
+  expect(db.prepare("SELECT count(*) AS count FROM project_memory_sessions").get()?.count).toBe(0);
+
+  gateway.mockClear();
+  expect((await post("read/workspace", { ...input, cwd: "/work/repo-old" })).statusCode).toBe(404);
+  expect((await post("read/workspace", { ...input, project_id: "B" })).statusCode).toBe(404);
+  expect(gateway).not.toHaveBeenCalled();
+
+  gateway.mockResolvedValueOnce(projectMemory([], [{
+    project_id: "A", message_id: input.memory_id, conversation_id: "source-1", content: "Evidence"
+  }]));
+  await post("search", query);
+  gateway.mockResolvedValueOnce({ ...item, conversation_key: "source-1" });
+  const fromTurn = await post("read/workspace", { ...input, conversation_id: query.conversation_id, turn_id: query.turn_id, cwd: "/other" });
+  expect(fromTurn.statusCode).toBe(200);
+  expect(gateway.mock.lastCall?.[2]).toBe("items/opaque-id?project_id=A&source_conversation_id=source-1&kind=message");
+  expect((await post("read/workspace", { ...input, conversation_id: query.conversation_id, turn_id: query.turn_id,
+    cwd: "/other", project_id: "B" })).statusCode).toBe(404);
+});
+
+it("returns a conflict for an ID in two bound projects and respects a binding revoked during the read", async () => {
+  bind("A"); bind("B");
+  const input = { source: "codex", cwd: "/work/repo", memory_id: "topic_1" };
+  const item = (id: string) => ({ project_id: id, memory_id: input.memory_id, kind: "topic", content: { topic_name: id } });
+  gateway.mockResolvedValueOnce(item("A")).mockResolvedValueOnce(item("B"));
+  expect((await post("read/workspace", input)).statusCode).toBe(409);
+  gateway.mockImplementationOnce(async () => {
+    bind("A", []);
+    return item("A");
+  });
+  expect((await post("read/workspace", { ...input, project_id: "A" })).statusCode).toBe(404);
 });
