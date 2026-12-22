@@ -397,6 +397,7 @@ function AllTopics({ reader, page, setPage, query, onQueryChange, roster, onOpen
 const sourceConversation = (source: MemorySource) => source.conversation_key?.trim() || source.conversation_id?.trim();
 // The cloud also cites tool output; only what a person said can name a source or be read as an excerpt.
 const sourceQuote = (source: MemorySource) => {
+  if (source.role && source.role !== "user" && source.role !== "assistant") return "";
   const text = source.quote?.trim() || source.content?.trim();
   return text && !isToolOutput(text) ? text : "";
 };
@@ -487,8 +488,10 @@ function TopicDetail({ id, reader, roster, initialTopic, canDelete, onDeleted }:
   };
   const titleFor = (source: MemorySource) => summary(source).title;
   const referenceOf = (source: MemorySource) => {
-    const quote = sourceQuote(source);
-    return quote ? { quote, messageId: source.message_id?.trim(), role: source.role ?? undefined } : undefined;
+    if (source.role && !["user", "assistant", "tool"].includes(source.role)) return;
+    const quote = source.quote?.trim() || source.content?.trim();
+    const messageId = source.message_id?.trim();
+    return quote || messageId ? { quote, messageId, role: source.role ?? undefined } : undefined;
   };
   // An entry opens the first conversation it cited; the others are one step away in the panel header.
   const openEntrySource = (sources: MemorySource[], trigger: HTMLButtonElement) => {
@@ -751,8 +754,11 @@ function SourceMessages({ reader, conversation, title, reference, position, onCl
   const { t } = useTranslation();
   const read = useMemo(() => (signal: AbortSignal) => reader.messages(conversation, signal), [reader, conversation]);
   const { data, failed, retry } = useRead(read);
+  const fallbackQuote = reference?.role !== "tool" && reference?.quote && !isToolOutput(reference.quote) ? reference.quote : "";
   // A conversation with no task and no excerpt is named by its earliest question once the messages are in.
-  const named = data && title === t("collab.overview.sourceConversation") ? firstQuestion(data) || title : title;
+  const named = data && title === t("collab.overview.sourceConversation")
+    ? firstQuestion(data, t("collab.overview.sourceRedactedLink")) || title
+    : title;
   const actions = position ? <span className={styles.sourceSwitch}>
     <button type="button" className={boardStyles.readerAction} aria-label={t("collab.overview.previousSource")}
       disabled={position.index === 0} onClick={() => position.onChange(position.index - 1)}><ChevronLeft size={16} aria-hidden="true" /></button>
@@ -762,7 +768,7 @@ function SourceMessages({ reader, conversation, title, reference, position, onCl
   </span> : null;
   return <CollabSourceConversation title={named} subtitle={reference || position ? t("collab.overview.entrySources") : undefined}
     actions={actions} onClose={onClose} messages={data} reference={reference} fallback={<>
-      {reference?.quote ? <div className={styles.evidence}><blockquote>{reference.quote}</blockquote></div> : null}
+      {fallbackQuote ? <div className={styles.evidence}><blockquote>{fallbackQuote}</blockquote></div> : null}
       {failed ? <div className={styles.sourceState} role="alert">
         {t("collab.overview.sourceFailed")}
         <Button size="sm" variant="ghost" onClick={retry}>{t("collab.retry")}</Button>

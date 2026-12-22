@@ -848,6 +848,11 @@
 .source svg { flex: none; color: var(--ov-ink-4); }
 
 .sourceBody { overscroll-behavior: contain; }
+.sourceCitation {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 8px;
+}
 .sourceState { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .sourceNote {
   margin: 0;
