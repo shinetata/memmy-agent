@@ -9,7 +9,7 @@ import { ConfirmDialog } from "../components/confirm-dialog.js";
 import { useTranslation } from "../i18n/use-translation.js";
 import { memberColor } from "./collab-member-color.js";
 import { CollabSourceConversation, CollabSourceReader, firstQuestion, isToolOutput, type SourceReference } from "./collab-source-conversation.js";
-import { activityDay, activityDays, newestFirst, overviewActivity, readOverviewCache, readPreview, refreshOverview, removeOverviewTopic, type ActivityKind, type OverviewResult } from "./collab-overview-data.js";
+import { activityDay, activityDays, newestFirst, overviewActivity, readAllTopicsCache, readOverviewCache, readPreview, refreshAllTopics, refreshOverview, removeCachedTopic, type ActivityKind, type OverviewResult } from "./collab-overview-data.js";
 import { InlineText, parseSteps, proseParagraphs } from "./collab-overview-prose.js";
 import styles from "./collab-overview.module.css";
 import boardStyles from "./collab-page.module.css";
@@ -91,7 +91,7 @@ function useOverview(cache: BoardCache, reader: ProjectMemoryReader, projectId: 
   const preview = useMemo(() => loaded ? undefined : readPreview(cache, windowDays), [cache, windowDays, loaded]);
   const result = { data: loaded ?? preview, failed: current?.failed, retry: () => retry((n) => n + 1) };
   const forgetTopic = (topicId: string) => {
-    const data = removeOverviewTopic(cache, topicId);
+    const data = removeCachedTopic(cache, topicId);
     setState((before) => before?.data ? { cache, data: data ?? { ...before.data,
       total: Math.max(0, before.data.total - 1), topics: before.data.topics.filter((topic) => topic.id !== topicId) } } : before);
   };
@@ -214,7 +214,7 @@ export function CollabOverview({ config, project, members, cache = boardCache(""
   }, [tip]);
 
   if (view.kind === "all") return <div className={styles.overview}>{back("overview")}
-    <AllTopics reader={reader} page={allPage} setPage={setAllPage} query={allQuery}
+    <AllTopics cache={cache} projectId={project.id} reader={reader} page={allPage} setPage={setAllPage} query={allQuery}
       onQueryChange={changeAllQuery} roster={roster} onOpen={(id) => open(id, "all")} />
   </div>;
   if (view.kind === "detail") return <div className={styles.overview}>{back(view.from)}
@@ -324,36 +324,25 @@ export function CollabOverview({ config, project, members, cache = boardCache(""
   </div>;
 }
 
-const byUpdateTime = (left: MemoryTopicPreview, right: MemoryTopicPreview) =>
-  (Date.parse(right.update_time) || 0) - (Date.parse(left.update_time) || 0);
-
-function AllTopics({ reader, page, setPage, query, onQueryChange, roster, onOpen }: {
-  reader: ProjectMemoryReader; page: number; setPage: (page: number) => void;
+function AllTopics({ cache, projectId, reader, page, setPage, query, onQueryChange, roster, onOpen }: {
+  cache: BoardCache; projectId: string; reader: ProjectMemoryReader; page: number; setPage: (page: number) => void;
   query: string; onQueryChange: (query: string) => void; roster: Members; onOpen: (id: string) => void;
 }) {
   const { t } = useTranslation();
   const dates = useDates();
-  // The cloud lists topics in storage order, so read every page before sorting by last update.
-  const read = useMemo(() => async (signal: AbortSignal) => {
-    const topics: MemoryTopicPreview[] = [];
-    let total = 0;
-    for (let current = 1; ; current++) {
-      const result = await reader.list(current, signal);
-      if (result.space_bound === false) return { spaceBound: false, topics: [], total: 0 };
-      topics.push(...result.topics);
-      total = result.total;
-      if (!result.topics.length || current * MEMORY_TOPIC_PAGE_SIZE >= total) break;
-    }
-    return { spaceBound: true, topics: [...topics].sort(byUpdateTime), total: Math.max(total, topics.length) };
-  }, [reader]);
+  const read = useMemo(() => (signal: AbortSignal) => refreshAllTopics(cache, reader, signal).catch((error) => {
+    if (!signal.aborted && !cache.controller.signal.aborted && lostProjectAccess(error)) removeCollabProject(projectId);
+    throw error;
+  }), [cache, projectId, reader]);
   const result = useRead(read);
+  const data = result.data ?? readAllTopicsCache(cache);
   const keyword = query.trim().toLowerCase();
   const topics = useMemo(() => {
-    const all = result.data?.topics ?? [];
+    const all = data?.topics ?? [];
     if (!keyword) return all;
     return all.filter((topic) => topic.topic_name.toLowerCase().includes(keyword) ||
-      topicPeople(topic, roster).some(({ name }) => name.toLowerCase().includes(keyword)));
-  }, [result.data, keyword, roster]);
+      people(topic.userIds, roster).some(({ name }) => name.toLowerCase().includes(keyword)));
+  }, [data, keyword, roster]);
   const pages = Math.max(1, Math.ceil(topics.length / MEMORY_TOPIC_PAGE_SIZE));
   const currentPage = Math.min(page, pages);
   const visible = topics.slice((currentPage - 1) * MEMORY_TOPIC_PAGE_SIZE, currentPage * MEMORY_TOPIC_PAGE_SIZE);
@@ -361,25 +350,24 @@ function AllTopics({ reader, page, setPage, query, onQueryChange, roster, onOpen
   return <section>
     <div className={`${styles.cardHead} ${styles.allHead}`}>
       <h3>{t("collab.overview.all")}</h3>
-      {result.data?.spaceBound !== false ? <label className={boardStyles.searchBox}>
+      {data?.spaceBound !== false ? <label className={boardStyles.searchBox}>
         <Search size={14} aria-hidden="true" className={boardStyles.searchIcon} />
         <input type="search" value={query} placeholder={searchLabel} aria-label={searchLabel}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Escape") onQueryChange(""); }} />
       </label> : null}
     </div>
-    {!result.data ? <LoadState failed={result.failed} retry={result.retry} /> : !result.data.spaceBound
+    {!data ? <LoadState failed={result.failed} retry={result.retry} /> : !data.spaceBound
       ? <div className={styles.empty}><strong>{t("collab.overview.unboundTitle")}</strong>{t("collab.overview.unbound")}</div>
       : <>
       <div className={styles.items}>{visible.map((topic, i) => {
-        const latest = [...(topic.timeline ?? [])].sort(newestFirst)[0];
         const featured = !keyword && currentPage === 1 && i === 0;
         return <button type="button" key={topic.id} className={styles.topicCard} data-featured={featured || undefined} onClick={() => onOpen(topic.id)}>
           {featured ? <span className={styles.eyebrow}>{t("collab.overview.recentlyUpdated")}</span> : null}
           <strong>{topic.topic_name}</strong>
           {topic.topic_summary ? <span className={styles.sum}>{topic.topic_summary}</span> : null}
-          {latest ? <span className={styles.latest}><i className={styles.pulse} /><span>{latest.content}</span></span> : null}
-          <span className={styles.cardFoot}><Avatars members={topicPeople(topic, roster).slice(0, 3)} small />
+          {topic.latestProgress !== undefined ? <span className={styles.latest}><i className={styles.pulse} /><span>{topic.latestProgress}</span></span> : null}
+          <span className={styles.cardFoot}><Avatars members={people(topic.userIds, roster).slice(0, 3)} small />
             <time dateTime={topic.update_time}>{dateLabel(dates.day, topic.update_time)}</time></span>
         </button>;
       })}</div>
