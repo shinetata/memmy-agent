@@ -856,6 +856,8 @@ describe("the project overview", () => {
     await render();
     await click(topic.topic_name);
 
+    const headings = [...host.querySelectorAll("h3")].map((node) => node.textContent);
+    expect(headings).toContain("时间线 3");
     const days = [...host.querySelectorAll("[class*=tlDay]")].map((node) => node.textContent);
     expect(days).toHaveLength(2);
     expect(days[0]).toBe("今天");
@@ -967,7 +969,7 @@ describe("the project overview", () => {
     expect(dialog.textContent).toContain("删除「发布流程」后");
     expect(dialog.textContent).toContain("1 条决策");
     expect(dialog.textContent).toContain("0 条经验");
-    expect(dialog.textContent).toContain("2 条演变轨迹");
+    expect(dialog.textContent).toContain("2 条时间线记录");
     expect(dialog.textContent).toContain("原始会话不受影响");
     const confirm = [...dialog.querySelectorAll("button")].find((button) => button.textContent === "删除事项")!;
     await act(async () => {
