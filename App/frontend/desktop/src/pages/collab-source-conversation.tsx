@@ -141,12 +141,13 @@ type ReaderProps = {
   onClose: () => void;
   /** Controls shown left of the close button, such as moving between the sources of one entry. */
   actions?: ReactNode;
+  navigation?: ReactNode;
   /** A panel opened on top of this one owns Escape; this one stays open underneath. */
   suspended?: boolean;
   footerClassName?: string;
 };
 
-export function CollabSourceReader({ title, subtitle, onClose, children, footer, actions, suspended, footerClassName }: ReaderProps & {
+export function CollabSourceReader({ title, subtitle, onClose, children, footer, actions, navigation, suspended, footerClassName }: ReaderProps & {
   children: ReactNode;
   footer?: ReactNode;
 }) {
@@ -180,6 +181,7 @@ export function CollabSourceReader({ title, subtitle, onClose, children, footer,
           </button>
         </div>
       </header>
+      {navigation}
       <div className={`${readerStyles.readerBody} ${styles.sourceBody}`}>{children}</div>
       {footer ? <footer className={footerClassName ?? styles.sourceFooter}>{footer}</footer> : null}
     </aside>
@@ -197,25 +199,32 @@ export function CollabSourceConversation({ messages, reference, fallback, ...rea
   const match = useMemo(() => referencedMessage(turns, reference), [turns, reference]);
   const selected = match?.message;
   const selectedRef = useRef<HTMLDivElement>(null);
+  const missingRef = useRef<HTMLParagraphElement>(null);
+  const hasScrolled = useRef(false);
 
   useLayoutEffect(() => {
-    selectedRef.current?.scrollIntoView?.({ block: "start", behavior: "instant" });
-  }, [selected]);
+    const target = selectedRef.current ?? missingRef.current;
+    if (!target) return;
+    const smooth = hasScrolled.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView?.({ block: "start", behavior: smooth ? "smooth" : "instant" });
+    hasScrolled.current = true;
+  }, [messages, reference]);
 
-  const citation = <span className={readerStyles.readerTurnIndex}>{t(match?.tool ? "collab.overview.sourceToolCitation" : "collab.overview.sourceCited")}</span>;
+  const citation = <span className={styles.sourceCitation}>{t(match?.tool ? "collab.overview.sourceToolCitation" : "collab.overview.sourceCited")}</span>;
   const limit = messages && messages.length >= 200 ? <span>{t("collab.overview.sourceLimit")}</span> : null;
   return <CollabSourceReader {...reader} footer={limit || undefined}>
     {!messages?.length ? fallback : <>
-      {reference && !selected ? <p className={styles.sourceNote} role="status">{t("collab.overview.sourceReferenceMissing")}</p> : null}
+      {reference && !selected ? <p className={styles.sourceNote} ref={missingRef} role="status">{t("collab.overview.sourceReferenceMissing")}</p> : null}
       {!turns.length ? <p className={styles.sourceNote} role="status">{t("collab.overview.sourceNoDialogue")}</p> : null}
       {turns.map((turn, index) => {
         const citedQuestion = !!selected && turn.question === selected;
         const citedTurn = citedQuestion || (!!selected && turn.replies.includes(selected));
         return <article key={index} className={readerStyles.readerTurn} data-source-reference={citedTurn ? "" : undefined}>
-          {turn.question ? <div ref={citedQuestion ? selectedRef : undefined} data-source-message={citedQuestion ? "" : undefined}>
-            {citedQuestion ? <div className={styles.sourceCitation}>{citation}</div> : null}
-            <div className={readerStyles.readerUser} data-collab-role="user">
-              <p className={readerStyles.readerUserBubble}>{sourceDialogueText(turn.question.text, "user", redactedLink)}</p>
+          {turn.question ? <div className={readerStyles.readerUser} data-collab-role="user">
+            <div className={readerStyles.readerUserBubble} ref={citedQuestion ? selectedRef : undefined}
+              data-source-message={citedQuestion ? "" : undefined} aria-current={citedQuestion || undefined}>
+              {citedQuestion ? <div className={styles.sourceCitationLabel}>{citation}</div> : null}
+              {sourceDialogueText(turn.question.text, "user", redactedLink)}
             </div>
           </div> : null}
           {turn.replies.map((reply, position) => {
@@ -223,10 +232,11 @@ export function CollabSourceConversation({ messages, reference, fallback, ...rea
             const content = sourceDialogueText(reply.text, "assistant", redactedLink);
             if (!content) return null;
             const defer = !citedTurn && index >= 4 && isLikelyExpensiveAgentMarkdown(content);
-            return <div className={readerStyles.readerAgent} data-collab-role="agent" key={position}
-              ref={citedReply ? selectedRef : undefined} data-source-message={citedReply ? "" : undefined}>
-              {citedReply ? citation : null}
-              <div className={readerStyles.readerAgentHead}>{t("memory.tasks.chat.role.assistant")}</div>
+            return <div className={`${readerStyles.readerAgent} ${styles.sourceReply}`} data-collab-role="agent" key={position}
+              ref={citedReply ? selectedRef : undefined} data-source-message={citedReply ? "" : undefined} aria-current={citedReply || undefined}>
+              <div className={readerStyles.readerAgentHead}>
+                {t("memory.tasks.chat.role.assistant")}{citedReply ? citation : null}
+              </div>
               <AgentMessageContent content={content} readOnlyFileReferences deferRender={defer}
                 deferredRevealDelayMs={defer ? 120 + (index - 4) * 80 : 0} />
             </div>;

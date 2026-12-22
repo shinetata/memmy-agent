@@ -350,6 +350,69 @@ describe("the project overview", () => {
     expect(document.activeElement).toBe(decisionButton);
   });
 
+  it("navigates and highlights citations within a source conversation without reloading it", async () => {
+    const topic = makeTopic();
+    const conversation_key = "scoped-source-key";
+    topic.decisions[0]!.sources = [
+      { conversation_key, message_id: "measure" },
+      { conversation_id: "codex:2", message_id: "review" },
+      { conversation_key },
+      { conversation_key, message_id: "legacy-id", role: "assistant", quote: "先展示缓存" }
+    ];
+    const messages = vi.fn(async (conversation: string) => Response.json({
+      message_detail_list: conversation === conversation_key ? [
+        { role: "user", message_id: "measure", content: "先测一下耗时？" },
+        { role: "assistant", content: "列表耗时超过两秒。" },
+        { role: "user", content: "缓存怎么做？" },
+        { role: "assistant", content: "先展示缓存，后台检查更新。" }
+      ] : [{ role: "user", message_id: "review", content: "再回归一次。" }]
+    }));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/get/message")) return messages(JSON.parse(String(init?.body)).conversation_id);
+      return path.endsWith("/topic_1") ? Response.json(topic) : Response.json({ topics: [topic], total: 1 });
+    });
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    await render();
+    await click(topic.topic_name);
+    await click("查看来源");
+
+    const dialog = document.body.querySelector("[data-collab-reader]")!;
+    const cited = () => dialog.querySelector("[data-source-message]");
+    const previous = dialog.querySelector<HTMLButtonElement>("[aria-label='上一条引用']")!;
+    const next = dialog.querySelector<HTMLButtonElement>("[aria-label='下一条引用']")!;
+    const first = cited();
+    expect(dialog.textContent).toContain("引用 1 / 2");
+    expect(first?.textContent).toContain("先测一下耗时？");
+    expect(first?.getAttribute("aria-current")).toBe("true");
+    expect(scroll.mock.contexts.at(-1)).toBe(first);
+    expect(previous.getAttribute("aria-disabled")).toBe("true");
+
+    await act(async () => next.click());
+    expect(document.body.querySelector("[data-collab-reader]")).toBe(dialog);
+    expect(dialog.textContent).toContain("引用 2 / 2");
+    expect(dialog.textContent).toContain("发布联调任务");
+    expect(cited()?.textContent).toContain("先展示缓存，后台检查更新。");
+    expect(cited()?.textContent).toContain("当前引用");
+    expect(first?.hasAttribute("data-source-message")).toBe(false);
+    expect(scroll.mock.contexts.at(-1)).toBe(cited());
+    expect(scroll).toHaveBeenLastCalledWith({ block: "start", behavior: "smooth" });
+    expect(next.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => next.click());
+    expect(dialog.textContent).toContain("引用 2 / 2");
+
+    await act(async () => previous.click());
+    expect(cited()).toBe(first);
+    expect(scroll.mock.contexts.at(-1)).toBe(first);
+    expect(messages.mock.calls).toEqual([[conversation_key]]);
+
+    await act(async () => dialog.querySelector<HTMLButtonElement>("[aria-label='下一条来源']")!.click());
+    const otherDialog = document.body.querySelector("[data-collab-reader]")!;
+    expect(otherDialog.querySelector("[data-source-message]")?.textContent).toContain("再回归一次。");
+    expect(otherDialog.querySelector("[aria-label='下一条引用']")).toBeNull();
+    expect(messages.mock.calls).toEqual([[conversation_key], ["codex:2"]]);
+  });
+
   it.each([50, 200])("opens %i source messages without a shared board task", async (count) => {
     const topic = makeTopic();
     const source = { conversation_key: "info-only", source_shared: false, message_id: "m1" };
@@ -406,7 +469,7 @@ describe("the project overview", () => {
     expect(turn.querySelector("[data-collab-role=user]")?.textContent).toBe("请验证发布流程。");
     const cited = turn.querySelector("[data-source-message]")!;
     expect(cited.querySelector("strong")?.textContent).toBe("已验证发布流程。");
-    expect(cited.textContent).toContain("本条来源");
+    expect(cited.textContent).toContain("当前引用");
     expect(cited.textContent).not.toContain("已开始核对。");
     expect(turn.querySelector("[data-collab-role=agent]")?.textContent).not.toContain("build output");
     expect(turn.querySelector("details")).toBeNull();
@@ -414,12 +477,12 @@ describe("the project overview", () => {
     expect(turn.textContent).not.toContain("可能含凭据的内容未上传");
     expect(turn.textContent).not.toContain("保留工具角色的返回内容");
     expect(turn.textContent).not.toContain("旧工具返回");
-    expect(turn.textContent).toContain("本条来源");
+    expect(turn.textContent).toContain("当前引用");
     expect(reader.querySelectorAll("[data-source-reference]")).toHaveLength(1);
     // Every reply names its speaker, not only the first one in the panel.
     const replies = [...reader.querySelectorAll("[data-collab-role=agent]")];
     expect(replies).toHaveLength(3);
-    expect(replies.every((block) => block.querySelector("[class*=readerAgentHead]")?.textContent === "助手")).toBe(true);
+    expect(replies.every((block) => block.querySelector("[class*=readerAgentHead]")?.textContent?.startsWith("助手"))).toBe(true);
     expect(reader.textContent).toContain("前一轮问题");
     expect(reader.textContent).toContain("后一轮问题");
     expect([...reader.querySelectorAll("button")].some(button => button.textContent?.includes("查看会话"))).toBe(false);

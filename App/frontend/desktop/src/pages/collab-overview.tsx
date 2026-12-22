@@ -1,5 +1,5 @@
 import type { RuntimeConfig } from "@memmy/local-api-contracts";
-import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Link2, Repeat2, Search, Trash2 } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Link2, Quote, Repeat2, Search, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createProjectMemoryReader, MEMORY_TOPIC_PAGE_SIZE, type MemoryEntry, type MemoryExperience, type MemorySource, type MemoryTopic, type MemoryTopicPreview, type ProjectMemoryReader } from "../api/project-memory-reader.js";
 import { boardCache, lostProjectAccess, type BoardCache } from "../app/collab-board-cache.js";
@@ -425,11 +425,10 @@ function citationIndex(topic: MemoryTopic) {
   return index;
 }
 
+type SourceConversation = { conversation: string; title: string; references: SourceReference[] };
 type SourceSelection = { trigger: HTMLButtonElement } & (
   { kind: "quotes"; sources: MemorySource[] } | {
-    kind: "conversation"; conversation: string; title: string; reference?: SourceReference;
-    /** The conversations one entry cited, so the panel can move between them. */
-    siblings: MemorySource[]; index: number;
+    kind: "conversation"; conversations: SourceConversation[]; conversationIndex: number; referenceIndex: number;
   }
 );
 
@@ -474,21 +473,30 @@ function TopicDetail({ id, reader, roster, initialTopic, canDelete, onDeleted }:
     const time = task ? source.source_last_active_at?.trim() || peer?.source_last_active_at?.trim() : citation?.time;
     return { title: task || (citation?.quote ? plainExcerpt(citation.quote) : t("collab.overview.sourceConversation")), time, count: citation?.count ?? 0 };
   };
-  const titleFor = (source: MemorySource) => summary(source).title;
   const referenceOf = (source: MemorySource) => {
     if (source.role && !["user", "assistant", "tool"].includes(source.role)) return;
     const quote = source.quote?.trim() || source.content?.trim();
     const messageId = source.message_id?.trim();
     return quote || messageId ? { quote, messageId, role: source.role ?? undefined } : undefined;
   };
-  // An entry opens the first conversation it cited; the others are one step away in the panel header.
-  const openEntrySource = (sources: MemorySource[], trigger: HTMLButtonElement) => {
-    const siblings = sources.filter((source) => sourceConversation(source));
-    const source = siblings[0];
-    if (!source) { setSelectedSource({ kind: "quotes", sources, trigger }); return; }
-    setSelectedSource({ kind: "conversation", conversation: sourceConversation(source)!, title: titleFor(source),
-      reference: referenceOf(source), trigger, siblings, index: 0 });
+  const openSourceConversations = (conversations: SourceConversation[], trigger: HTMLButtonElement) => {
+    setSelectedSource({ kind: "conversation", conversations, trigger, conversationIndex: 0, referenceIndex: 0 });
   };
+  const openEntrySource = (entrySources: MemorySource[], trigger: HTMLButtonElement) => {
+    const conversations = new Map<string, SourceConversation>();
+    for (const source of entrySources) {
+      const conversation = sourceConversation(source);
+      if (!conversation) continue;
+      const reference = referenceOf(source);
+      const existing = conversations.get(conversation);
+      if (!existing) conversations.set(conversation, { conversation, title: summary(source).title, references: reference ? [reference] : [] });
+      else if (reference) existing.references.push(reference);
+    }
+    if (conversations.size) openSourceConversations([...conversations.values()], trigger);
+    else setSelectedSource({ kind: "quotes", sources: entrySources, trigger });
+  };
+  const activeConversation = selectedSource?.kind === "conversation"
+    ? selectedSource.conversations[selectedSource.conversationIndex] : undefined;
   const entrySourceButton = (entry: MemoryEntry) => {
     const sources = entrySources(entry);
     return sources.length ? <button type="button" className={styles.entrySource}
@@ -683,7 +691,7 @@ function TopicDetail({ id, reader, roster, initialTopic, canDelete, onDeleted }:
             const detail = [owners.map((member) => member.name).join(" · "), time ? dateLabel(dates.day, time) : "",
               count ? t("collab.overview.sourceSupports", { count }) : ""].filter(Boolean).join(" · ");
             return <button type="button" key={conversation} className={styles.source}
-              onClick={(event) => setSelectedSource({ kind: "conversation", conversation, title, trigger: event.currentTarget, siblings: [], index: 0 })}>
+              onClick={(event) => openSourceConversations([{ conversation, title, references: [] }], event.currentTarget)}>
               {owners.length ? <Avatars members={owners.slice(0, 1)} small /> : null}
               <span className={styles.sourceText}><b>{title}</b>
                 {detail ? <span>{detail}</span> : null}</span>
@@ -695,13 +703,17 @@ function TopicDetail({ id, reader, roster, initialTopic, canDelete, onDeleted }:
     </div>
     {entriesPanel ? <EntriesReader key={entriesPanel} kind={entriesPanel} topicName={topic.topic_name} entries={entriesOf(entriesPanel)}
       render={(entry) => renderEntry(entriesPanel, entry)} onClose={closeEntries} suspended={!!selectedSource} /> : null}
-    {selectedSource?.kind === "conversation" ? <SourceMessages key={selectedSource.conversation} reader={reader}
-      conversation={selectedSource.conversation} title={selectedSource.title} reference={selectedSource.reference}
-      position={selectedSource.siblings.length > 1 ? { index: selectedSource.index, count: selectedSource.siblings.length,
-        onChange: (index) => {
-          const source = selectedSource.siblings[index]!;
-          setSelectedSource({ ...selectedSource, conversation: sourceConversation(source)!, title: titleFor(source), reference: referenceOf(source), index });
-        } } : undefined}
+    {selectedSource?.kind === "conversation" && activeConversation ? <SourceMessages key={activeConversation.conversation} reader={reader}
+      conversation={activeConversation.conversation} title={activeConversation.title}
+      reference={activeConversation.references[selectedSource.referenceIndex]}
+      position={selectedSource.conversations.length > 1 ? {
+        index: selectedSource.conversationIndex, count: selectedSource.conversations.length,
+        onChange: (conversationIndex) => setSelectedSource({ ...selectedSource, conversationIndex, referenceIndex: 0 })
+      } : undefined}
+      citationPosition={activeConversation.references.length > 1 ? {
+        index: selectedSource.referenceIndex, count: activeConversation.references.length,
+        onChange: (referenceIndex) => setSelectedSource({ ...selectedSource, referenceIndex })
+      } : undefined}
       onClose={closeSource} /> : null}
     {selectedSource?.kind === "quotes" ? <CollabSourceReader title={t("collab.overview.entrySources")} onClose={closeSource}>
       {selectedSource.sources.map((source, index) => {
@@ -730,13 +742,15 @@ function TopicDetail({ id, reader, roster, initialTopic, canDelete, onDeleted }:
   </article>;
 }
 
-function SourceMessages({ reader, conversation, title, reference, position, onClose }: {
+type SourcePosition = { index: number; count: number; onChange: (index: number) => void };
+
+function SourceMessages({ reader, conversation, title, reference, position, citationPosition, onClose }: {
   reader: ProjectMemoryReader;
   conversation: string;
   title: string;
   reference?: SourceReference;
-  /** Where this conversation sits among the ones an entry cited. */
-  position?: { index: number; count: number; onChange: (index: number) => void };
+  position?: SourcePosition;
+  citationPosition?: SourcePosition;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -754,8 +768,34 @@ function SourceMessages({ reader, conversation, title, reference, position, onCl
     <button type="button" className={boardStyles.readerAction} aria-label={t("collab.overview.nextSource")}
       disabled={position.index === position.count - 1} onClick={() => position.onChange(position.index + 1)}><ChevronRight size={16} aria-hidden="true" /></button>
   </span> : null;
-  return <CollabSourceConversation title={named} subtitle={reference || position ? t("collab.overview.entrySources") : undefined}
-    actions={actions} onClose={onClose} messages={data} reference={reference} fallback={<>
+  const stepCitation = (step: number) => {
+    if (!citationPosition) return;
+    const index = citationPosition.index + step;
+    if (index >= 0 && index < citationPosition.count) citationPosition.onChange(index);
+  };
+  const navigation = citationPosition ? <div className={styles.citationBar}>
+    <div className={styles.citationPosition}>
+      <span className={styles.citationIcon}><Quote size={14} aria-hidden="true" /></span>
+      <span aria-live="polite">{t("collab.overview.citationPosition", { index: citationPosition.index + 1, count: citationPosition.count })}</span>
+    </div>
+    <div className={styles.citationActions} role="group" aria-label={t("collab.overview.citationNavigation")}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        stepCitation(event.key === "ArrowLeft" ? -1 : 1);
+      }}>
+      <button type="button" className={boardStyles.readerAction} aria-label={t("collab.overview.previousCitation")}
+        title={t("collab.overview.previousCitation")} aria-disabled={citationPosition.index === 0} onClick={() => stepCitation(-1)}>
+        <ChevronLeft size={16} aria-hidden="true" />
+      </button>
+      <button type="button" className={boardStyles.readerAction} aria-label={t("collab.overview.nextCitation")}
+        title={t("collab.overview.nextCitation")} aria-disabled={citationPosition.index === citationPosition.count - 1} onClick={() => stepCitation(1)}>
+        <ChevronRight size={16} aria-hidden="true" />
+      </button>
+    </div>
+  </div> : null;
+  return <CollabSourceConversation title={named} subtitle={reference || position || citationPosition ? t("collab.overview.entrySources") : undefined}
+    actions={actions} navigation={navigation} onClose={onClose} messages={data} reference={reference} fallback={<>
       {fallbackQuote ? <div className={styles.evidence}><blockquote>{fallbackQuote}</blockquote></div> : null}
       {failed ? <div className={styles.sourceState} role="alert">
         {t("collab.overview.sourceFailed")}
