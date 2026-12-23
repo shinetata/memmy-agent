@@ -70,6 +70,7 @@ describe("the project overview", () => {
     act(() => root.unmount());
     host.remove();
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.clearAllMocks();
   });
@@ -351,6 +352,15 @@ describe("the project overview", () => {
   });
 
   it("navigates and highlights citations within a source conversation without reloading it", async () => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) {
+        observed.set(target, this.callback);
+      }
+      unobserve() {}
+      disconnect() {}
+    });
     const topic = makeTopic();
     const conversation_key = "scoped-source-key";
     topic.decisions[0]!.sources = [
@@ -378,6 +388,8 @@ describe("the project overview", () => {
     await click("查看来源");
 
     const dialog = document.body.querySelector("[data-collab-reader]")!;
+    const viewport = dialog.querySelector<HTMLDivElement>("div[tabindex='-1']")!;
+    const jump = () => dialog.querySelector<HTMLButtonElement>("[aria-label='跳到底部']");
     const cited = () => dialog.querySelector("[data-source-message]");
     const previous = dialog.querySelector<HTMLButtonElement>("[aria-label='上一条引用']")!;
     const next = dialog.querySelector<HTMLButtonElement>("[aria-label='下一条引用']")!;
@@ -387,6 +399,16 @@ describe("the project overview", () => {
     expect(first?.getAttribute("aria-current")).toBe("true");
     expect(scroll.mock.contexts.at(-1)).toBe(first);
     expect(previous.getAttribute("aria-disabled")).toBe("true");
+
+    let scrollHeight = 1200;
+    Object.defineProperties(viewport, {
+      scrollHeight: { get: () => scrollHeight },
+      clientHeight: { value: 300 }
+    });
+    act(() => observed.get(viewport)!());
+    act(() => jump()!.click());
+    expect(viewport.scrollTop).toBe(900);
+    expect(jump()).toBeNull();
 
     await act(async () => next.click());
     expect(document.body.querySelector("[data-collab-reader]")).toBe(dialog);
@@ -398,6 +420,12 @@ describe("the project overview", () => {
     expect(scroll.mock.contexts.at(-1)).toBe(cited());
     expect(scroll).toHaveBeenLastCalledWith({ block: "start", behavior: "smooth" });
     expect(next.getAttribute("aria-disabled")).toBe("true");
+    // Content can grow during smooth citation navigation, before any scroll event is delivered.
+    scrollHeight = 1600;
+    act(() => observed.get(viewport)!());
+    expect(viewport.scrollTop).toBe(900);
+    expect(jump()).toBeTruthy();
+
     await act(async () => next.click());
     expect(dialog.textContent).toContain("引用 2 / 2");
 
@@ -410,6 +438,7 @@ describe("the project overview", () => {
     const otherDialog = document.body.querySelector("[data-collab-reader]")!;
     expect(otherDialog.querySelector("[data-source-message]")?.textContent).toContain("再回归一次。");
     expect(otherDialog.querySelector("[aria-label='下一条引用']")).toBeNull();
+    expect(otherDialog.querySelector("[aria-label='跳到底部']")).toBeNull();
     expect(messages.mock.calls).toEqual([[conversation_key], ["codex:2"]]);
   });
 
