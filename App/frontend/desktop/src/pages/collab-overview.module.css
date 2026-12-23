@@ -223,15 +223,12 @@
   border-radius: 3px;
   background: color-mix(in srgb, var(--color-border-stone, #cce0db) 22%, white);
 }
-.cell[data-before] {
-  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--color-border-stone, #cce0db) 40%, white) 0 2px, transparent 2px 5px);
-}
 .cell[data-level="1"] { background: color-mix(in srgb, var(--ov-mint) 30%, white); }
 .cell[data-level="2"] { background: color-mix(in srgb, var(--ov-mint) 50%, white); }
 .cell[data-level="3"] { background: color-mix(in srgb, var(--ov-mint) 78%, white); }
 .cell[data-level="4"] { background: var(--ov-mint-deep); }
 .cell[data-today] { box-shadow: 0 0 0 1.5px var(--ov-paper), 0 0 0 3px color-mix(in srgb, var(--ov-ember) 55%, transparent); }
-.cell:not([data-before]):hover { box-shadow: 0 0 0 1.5px var(--ov-paper), 0 0 0 3px var(--ov-ink-3); }
+.cell:hover { box-shadow: 0 0 0 1.5px var(--ov-paper), 0 0 0 3px var(--ov-ink-3); }
 
 .heatTip {
   position: absolute;

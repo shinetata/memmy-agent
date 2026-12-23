@@ -88,6 +88,37 @@ describe("the project overview", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   }
 
+  it("ranks heatmap topics by updates over the last seven days, including after restoring a cached board", async () => {
+    const today = new Date(2026, 11, 23, 12);
+    const firstRankedDay = new Date(2026, 11, 17, 12);
+    const dayBeforeRankingWindow = new Date(2026, 11, 16, 12);
+    vi.setSystemTime(today);
+    const recent = makeTopic(firstRankedDay);
+    const topics = [
+      { ...makeTopic(dayBeforeRankingWindow), id: "older", topic_name: "此前最活跃的事项" },
+      { ...makeTopic(today), id: "today", topic_name: "今天活跃的事项", decisions: [] },
+      { ...recent, id: "recent", topic_name: "近七天多次更新的事项", decisions: [],
+        update_time: timestamp(today, 11), timeline: [...recent.timeline, entry("today-update", "今天完成联调。", timestamp(today, 11))] }
+    ];
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const topic = topics.find(({ id }) => new URL(String(input)).pathname.endsWith(`/${id}`));
+      return Response.json(topic ?? { topics, total: topics.length });
+    });
+    const laneOrder = () => [...host.querySelectorAll<HTMLElement>("[data-cell][data-today]")]
+      .map((cell) => cell.dataset.cell?.split("|")[0]);
+
+    await render(project, "one");
+    expect(laneOrder()).toEqual(["recent", "today", "older"]);
+    expect(host.querySelectorAll('[data-cell^="older|"]')).toHaveLength(28);
+
+    await act(async () => root.render(null));
+    clearOverviewCache();
+    vi.setSystemTime(new Date(2026, 11, 24, 12));
+    fetcher.mockRejectedValue(new Error("offline"));
+    await render(project, "one");
+    expect(laneOrder()).toEqual(["today", "recent", "older"]);
+  });
+
   it("refreshes an open board across midnight, reuses unchanged details and stops when unmounted", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 16, 23, 59, 45));
@@ -929,12 +960,18 @@ describe("the project overview", () => {
     expect(host.textContent).not.toContain("决策 20");
   });
 
-  it("shows pre-creation history on its original date within the four-week window", async () => {
-    const today = new Date();
+  it("shows pre-creation updates on their original dates and renders other dates as empty", async () => {
+    const today = new Date(2026, 11, 23, 16);
+    vi.setSystemTime(today);
     const daysBefore = (days: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - days, 12);
     const yesterday = daysBefore(1);
     const oldestVisible = daysBefore(27);
-    const imported = { ...makeTopic(yesterday), update_time: timestamp(today, 10) };
+    const previousTopic = makeTopic(yesterday);
+    const imported = { ...previousTopic, update_time: timestamp(today, 10), timeline: [
+      ...previousTopic.timeline,
+      { ...entry("same-day", "创建当天的会话进展", timestamp(today, 8)),
+        source: { conversation_id: "memmy:same-day", chat_time: timestamp(today, 7) } }
+    ] };
     const older = { ...makeTopic(oldestVisible), id: "older", topic_name: "历史发布流程" };
     const outside = { ...makeTopic(daysBefore(28)), id: "outside", topic_name: "四周以前的事项" };
     const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -948,8 +985,16 @@ describe("the project overview", () => {
 
     const cells = [...host.querySelectorAll<HTMLButtonElement>("button[data-level]")];
     expect(cells.map((cell) => cell.dataset.cell?.split("|")[1]))
-      .toEqual([activityDay(yesterday), activityDay(oldestVisible)]);
-    expect(cells.every((cell) => !cell.hasAttribute("data-before"))).toBe(true);
+      .toEqual([activityDay(yesterday), activityDay(today), activityDay(oldestVisible)]);
+    expect(cells[1]!.hasAttribute("data-today")).toBe(true);
+    const emptyBeforeCreation = host.querySelector(`span[data-cell="${imported.id}|${activityDay(daysBefore(2))}"]`);
+    const emptyToday = host.querySelector(`span[data-cell="${older.id}|${activityDay(today)}"]`);
+    expect(emptyBeforeCreation).not.toBeNull();
+    expect(emptyToday).not.toBeNull();
+    expect(emptyBeforeCreation!.className).toBe(emptyToday!.className);
+    expect(emptyBeforeCreation!.hasAttribute("data-before")).toBe(false);
+    await act(async () => emptyBeforeCreation!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+    expect(host.querySelector('[role="tooltip"]')?.textContent).toContain("无更新");
     expect(host.textContent).toContain("最近动态");
     expect(host.textContent).not.toContain("近 4 周没有事项更新");
     expect(host.textContent).not.toContain(outside.topic_name);
