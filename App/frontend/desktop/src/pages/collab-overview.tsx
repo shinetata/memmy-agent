@@ -195,7 +195,7 @@ export function CollabOverview({ config, project, members, cache = boardCache(""
     setView({ kind: from });
   };
   const back = (kind: "overview" | "all") => <button className={styles.back} type="button" onClick={() => setView({ kind })}>
-    <ArrowLeft size={14} />{t(kind === "all" ? "collab.overview.all" : "collab.tab.overview")}</button>;
+    <ArrowLeft size={14} />{t(kind === "all" ? "collab.overview.all" : "collab.overview.back")}</button>;
 
   // The tip sits inside the board so it can be clamped to the board edges, like the prototype.
   useLayoutEffect(() => {

@@ -283,7 +283,7 @@ describe("the project overview", () => {
     expect(host.textContent).toContain("最近动态");
     expect(host.textContent).toContain("+1 项进展");
     const headings = [...host.querySelectorAll("h3")].map((heading) => heading.textContent);
-    expect(headings).toContain("主要事项");
+    expect(headings).toContain("近期活跃");
     expect(headings).toContain("最近动态");
     await click("全部 2 个事项");
     await click("早期系统方案");
