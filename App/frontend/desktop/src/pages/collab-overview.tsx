@@ -343,9 +343,12 @@ function AllTopics({ cache, projectId, reader, page, setPage, query, onQueryChan
     return all.filter((topic) => topic.topic_name.toLowerCase().includes(keyword) ||
       people(topic.userIds, roster).some(({ name }) => name.toLowerCase().includes(keyword)));
   }, [data, keyword, roster]);
-  const pages = Math.max(1, Math.ceil(topics.length / MEMORY_TOPIC_PAGE_SIZE));
+  // On the first page the featured topic occupies its own row above the regular cards.
+  const featuredCount = keyword ? 0 : 1;
+  const pages = Math.max(1, Math.ceil((topics.length - featuredCount) / MEMORY_TOPIC_PAGE_SIZE));
   const currentPage = Math.min(page, pages);
-  const visible = topics.slice((currentPage - 1) * MEMORY_TOPIC_PAGE_SIZE, currentPage * MEMORY_TOPIC_PAGE_SIZE);
+  const start = currentPage === 1 ? 0 : (currentPage - 1) * MEMORY_TOPIC_PAGE_SIZE + featuredCount;
+  const visible = topics.slice(start, currentPage * MEMORY_TOPIC_PAGE_SIZE + featuredCount);
   const searchLabel = t("collab.overview.searchPlaceholder");
   return <section>
     <div className={`${styles.cardHead} ${styles.allHead}`}>
@@ -361,7 +364,7 @@ function AllTopics({ cache, projectId, reader, page, setPage, query, onQueryChan
       ? <div className={styles.empty}><strong>{t("collab.overview.unboundTitle")}</strong>{t("collab.overview.unbound")}</div>
       : <>
       <div className={styles.items}>{visible.map((topic, i) => {
-        const featured = !keyword && currentPage === 1 && i === 0;
+        const featured = featuredCount > 0 && currentPage === 1 && i === 0;
         return <button type="button" key={topic.id} className={styles.topicCard} data-featured={featured || undefined} onClick={() => onOpen(topic.id)}>
           {featured ? <span className={styles.eyebrow}>{t("collab.overview.recentlyUpdated")}</span> : null}
           <strong>{topic.topic_name}</strong>

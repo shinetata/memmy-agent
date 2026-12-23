@@ -645,28 +645,29 @@ describe("the project overview", () => {
 
   it("sorts all topics by last update across pages and pages the sorted list locally", async () => {
     const base = makeTopic();
-    // The cloud returns storage order: the newest topic arrives last on the second page.
-    const scrambled = Array.from({ length: 25 }, (_, i) => ({
+    // The cloud returns storage order: the newest topic arrives on the last page.
+    const scrambled = Array.from({ length: 41 }, (_, i) => ({
       ...base, id: `topic_${i}`, topic_name: `事项 ${i}`,
-      update_time: new Date(Date.now() - (25 - i) * 3_600_000).toISOString()
+      update_time: new Date(Date.now() - (41 - i) * 3_600_000).toISOString()
     }));
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname.includes("/topics/")) return Response.json(base);
       const page = Number(url.searchParams.get("page"));
-      return Response.json({ topics: scrambled.slice((page - 1) * 20, page * 20), total: 25 });
+      return Response.json({ topics: scrambled.slice((page - 1) * 20, page * 20), total: scrambled.length });
     });
     await render();
-    await click("全部 25 个事项");
+    await click("全部 41 个事项");
 
     const names = (host: HTMLElement) => [...host.querySelectorAll("[class*=topicCard]")].map((card) => card.querySelector("strong")?.textContent);
-    expect(names(host)[0]).toBe("事项 24");
-    expect(names(host)[1]).toBe("事项 23");
-    expect(names(host)).toHaveLength(20);
-    expect(host.querySelector("[class*=topicCard] [class*=eyebrow]")?.parentElement?.textContent).toContain("事项 24");
+    const sortedNames = scrambled.map((topic) => topic.topic_name).reverse();
+    expect(names(host)).toEqual(sortedNames.slice(0, 21));
+    expect(host.querySelector("[class*=topicCard][data-featured] strong")?.textContent).toBe("事项 40");
     await click("下一页");
-    expect(names(host)).toEqual(["事项 4", "事项 3", "事项 2", "事项 1", "事项 0"]);
-    expect(host.querySelector("[class*=eyebrow]")).toBeNull();
+    expect(names(host)).toEqual(sortedNames.slice(21));
+    expect(host.querySelector("[data-featured]")).toBeNull();
+    const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "下一页");
+    expect(next?.disabled).toBe(true);
   });
 
   it("shows cached topics while refreshing, keeps them on failure, and replaces them on success", async () => {
@@ -709,7 +710,7 @@ describe("the project overview", () => {
     const base = makeTopic();
     const target = { ...base, topic_name: "API 发布", sources: [{ user_id: "u1", source_title: "来源任务" }] };
     const topics = [
-      ...Array.from({ length: 20 }, (_, i) => ({
+      ...Array.from({ length: 21 }, (_, i) => ({
         ...base, id: `other-${i}`, topic_name: `事项 ${i}`, sources: [],
         update_time: new Date(Date.parse(base.update_time) + (i + 1) * 1000).toISOString()
       })),
@@ -730,7 +731,7 @@ describe("the project overview", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await render();
-    await click("全部 21 个事项");
+    await click("全部 22 个事项");
     expect(titles()).not.toContain(target.topic_name);
     const requests = fetcher.mock.calls.length;
     await search(" api ");
@@ -752,10 +753,12 @@ describe("the project overview", () => {
     await click("下一页");
     await search("事项");
     expect(titles()).toHaveLength(20);
-    expect(host.textContent).not.toContain("下一页");
+    expect(host.querySelector("[data-featured]")).toBeNull();
+    await click("下一页");
+    expect(titles()).toEqual(["事项 0"]);
     await act(async () => searchInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(searchInput().value).toBe("");
-    expect(titles()).toHaveLength(20);
+    expect(titles()).toHaveLength(21);
   });
 
   it("renders structured experience cards, keeping steps and inline code together and falling back without a card", async () => {
